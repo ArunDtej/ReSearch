@@ -165,3 +165,8 @@ This should return a JSON response with the first 5 indexed pages.
         "sort_by_field": "_score"
       }'
     ```
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
