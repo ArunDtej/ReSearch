@@ -1,0 +1,20 @@
+docker run -d \
+  --name quickwit \
+  -p 7280:7280 \
+  -e QW_INGEST_FLUSH_INTERVAL_SECS=10 \
+  quickwit/quickwit:latest run
+
+docker volume create kvrocks_data
+docker run -d \
+  --name kvrocks \
+  -p 6666:6666 \
+  -v kvrocks_data:/data \
+  --restart unless-stopped \
+  --platform linux/arm64/v8 \
+  apache/kvrocks:latest
+
+curl -XPOST http://localhost:7280/api/v1/indexes -H "content-type: application/yaml" --data-binary @site-index.yaml
+
+
+
+docker run -d --name redis-research --restart=unless-stopped -p 6379:6379 redis
