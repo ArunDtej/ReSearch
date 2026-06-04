@@ -1,0 +1,75 @@
+version: '3.8'
+
+services:
+  kvrocks:
+    image: apache/kvrocks:latest
+    container_name: research-kvrocks
+    ports:
+      - "6666:6666"
+    volumes:
+      - kvrocks_data:/data
+    restart: unless-stopped
+
+  quickwit:
+    image: quickwit/quickwit:latest
+    container_name: research-quickwit
+    command: run
+    ports:
+      - "7280:7280"
+    volumes:
+      - quickwit_data:/var/lib/quickwit
+    environment:
+      - QW_INGEST_FLUSH_INTERVAL_SECS=5
+      - QW_INGEST_FORCE_FLUSH_MIN_INTERVAL_SECS=2
+    restart: unless-stopped
+
+  quickwit-init:
+    build: .
+    container_name: research-quickwit-init
+    depends_on:
+      - quickwit
+    entrypoint: >
+      /bin/sh -c "
+      echo 'Waiting for Quickwit to be healthy...';
+      until curl -sf http://quickwit:7280/healthz; do sleep 2; done;
+      echo 'Checking if pages index exists...';
+      if curl -sf http://quickwit:7280/api/v1/indexes/pages > /dev/null; then
+        echo 'Index pages already exists. Skipping initialization.';
+      else
+        echo 'Index pages does not exist. Creating...';
+        curl -XPOST http://quickwit:7280/api/v1/indexes -H 'content-type: application/yaml' --data-binary @/app/site-index.yaml;
+        echo 'Index pages created successfully!';
+      fi
+      "
+
+  api:
+    build: .
+    container_name: research-api
+    command: /app/api-server
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env.docker
+    depends_on:
+      kvrocks:
+        condition: service_started
+      quickwit-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  crawler:
+    build: .
+    container_name: research-crawler
+    command: /app/crawler
+    env_file:
+      - .env.docker
+    depends_on:
+      kvrocks:
+        condition: service_started
+      quickwit-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  kvrocks_data:
+  quickwit_data:
