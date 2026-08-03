@@ -1,75 +1,114 @@
 version: '3.8'
 
 services:
+  # 1. Primary Database (Postgres with Vector Support)
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: research_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: ${DB_NAME:-cosine_db}
+    command: postgres -c shared_buffers=512MB -c max_connections=100
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - research_network
+
+  # 2. Key-Value Store (Kvrocks)
   kvrocks:
     image: apache/kvrocks:latest
-    container_name: research-kvrocks
+    container_name: research_kvrocks
+    restart: always
+    command: [ "--requirepass", "${KVROCKS_PASSWORD:-cosine_secret}", "--bind", "0.0.0.0", "--port", "6666" ]
     ports:
-      - "6666:6666"
+      - "127.0.0.1:${KVROCKS_PORT:-6666}:6666"
     volumes:
-      - kvrocks_data:/data
-    restart: unless-stopped
+      - kvrocks_data:/var/lib/kvrocks
+    networks:
+      - research_network
 
-  quickwit:
-    image: quickwit/quickwit:latest
-    container_name: research-quickwit
-    command: run
-    ports:
-      - "7280:7280"
-    volumes:
-      - quickwit_data:/var/lib/quickwit
+  # 3. Full-Text Search (Manticore Search)
+  manticore:
+    image: manticoresearch/manticore:latest
+    container_name: research_manticore
+    restart: always
     environment:
-      - QW_INGEST_FLUSH_INTERVAL_SECS=5
-      - QW_INGEST_FORCE_FLUSH_MIN_INTERVAL_SECS=2
-    restart: unless-stopped
-
-  quickwit-init:
-    build: .
-    container_name: research-quickwit-init
-    depends_on:
-      - quickwit
-    entrypoint: >
-      /bin/sh -c "
-      echo 'Waiting for Quickwit to be healthy...';
-      until curl -sf http://quickwit:7280/healthz; do sleep 2; done;
-      echo 'Checking if pages index exists...';
-      if curl -sf http://quickwit:7280/api/v1/indexes/pages > /dev/null; then
-        echo 'Index pages already exists. Skipping initialization.';
-      else
-        echo 'Index pages does not exist. Creating...';
-        curl -XPOST http://quickwit:7280/api/v1/indexes -H 'content-type: application/yaml' --data-binary @/app/site-index.yaml;
-        echo 'Index pages created successfully!';
-      fi
-      "
-
-  api:
-    build: .
-    container_name: research-api
-    command: /app/api-server
+      - searchd_listen=0.0.0.0:9306:mysql41|0.0.0.0:9308:http
     ports:
-      - "8080:8080"
-    env_file:
-      - .env.docker
-    depends_on:
-      kvrocks:
-        condition: service_started
-      quickwit-init:
-        condition: service_completed_successfully
-    restart: unless-stopped
+      - "127.0.0.1:${MANTICORE_PORT:-9306}:9306"
+    volumes:
+      - manticore_data:/var/lib/manticore
+    networks:
+      - research_network
 
-  crawler:
-    build: .
-    container_name: research-crawler
-    command: /app/crawler
-    env_file:
-      - .env.docker
+  # 4. Search API Service
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: research_api
+    command: ./api-server
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      - PORT=8080
+      - KVROCKS_HOST=kvrocks
+      - KVROCKS_PORT=6666
+      - KVROCKS_PASSWORD=${KVROCKS_PASSWORD:-cosine_secret}
+      - KVROCKS_DB=${KVROCKS_DB:-0}
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DB_USER=${DB_USER:-postgres}
+      - DB_PASSWORD=${DB_PASSWORD:-postgres}
+      - DB_NAME=${DB_NAME:-cosine_db}
+      - DB_SSLMODE=${DB_SSLMODE:-disable}
+      - MANTICORE_HOST=manticore
+      - MANTICORE_PORT=9306
     depends_on:
-      kvrocks:
-        condition: service_started
-      quickwit-init:
-        condition: service_completed_successfully
-    restart: unless-stopped
+      - db
+      - kvrocks
+      - manticore
+    restart: always
+    networks:
+      - research_network
+
+  # 5. Crawler Service
+  crawler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: research_crawler
+    command: ./crawler
+    environment:
+      - KVROCKS_HOST=kvrocks
+      - KVROCKS_PORT=6666
+      - KVROCKS_PASSWORD=${KVROCKS_PASSWORD:-cosine_secret}
+      - KVROCKS_DB=${KVROCKS_DB:-0}
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DB_USER=${DB_USER:-postgres}
+      - DB_PASSWORD=${DB_PASSWORD:-postgres}
+      - DB_NAME=${DB_NAME:-cosine_db}
+      - DB_SSLMODE=${DB_SSLMODE:-disable}
+      - MANTICORE_HOST=manticore
+      - MANTICORE_PORT=9306
+    depends_on:
+      - db
+      - kvrocks
+      - manticore
+    restart: always
+    networks:
+      - research_network
 
 volumes:
+  postgres_data:
   kvrocks_data:
-  quickwit_data:
+  manticore_data:
+
+networks:
+  research_network:
+    driver: bridge
